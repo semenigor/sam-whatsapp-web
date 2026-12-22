@@ -1,0 +1,110 @@
+name: Build Linux AppImage
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-linux-appimage:
+    name: Build Linux AppImage x64
+    runs-on: ubuntu-22.04
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Use Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libfuse2 file python3 python3-venv python3-pip
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Build Linux SAM Encrypt CLI
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/sam-encrypt-cli-venv"
+          "$RUNNER_TEMP/sam-encrypt-cli-venv/bin/python" -m pip install --upgrade pip wheel
+          "$RUNNER_TEMP/sam-encrypt-cli-venv/bin/python" -m pip install -r helpers/sam_encrypt/requirements.txt pyinstaller
+
+          rm -f helpers/sam_encrypt/sam_encrypt_cli_bin
+          "$RUNNER_TEMP/sam-encrypt-cli-venv/bin/python" -m PyInstaller \
+            --clean \
+            --onefile \
+            --name sam_encrypt_cli_bin \
+            --hidden-import _cffi_backend \
+            --collect-all cffi \
+            --collect-all nacl \
+            --distpath helpers/sam_encrypt \
+            --workpath "$RUNNER_TEMP/sam-encrypt-cli-build" \
+            --specpath "$RUNNER_TEMP/sam-encrypt-cli-spec" \
+            helpers/sam_encrypt/sam_encrypt_cli.py
+
+          chmod 0755 helpers/sam_encrypt/sam_encrypt_cli_bin
+          file helpers/sam_encrypt/sam_encrypt_cli_bin | grep -q 'ELF 64-bit'
+          SAM_ENCRYPT_HOME="$RUNNER_TEMP/sam-encrypt-home" \
+            helpers/sam_encrypt/sam_encrypt_cli_bin status | python3 -m json.tool
+          SAM_ENCRYPT_HOME="$RUNNER_TEMP/sam-encrypt-home" \
+            helpers/sam_encrypt/sam_encrypt_cli_bin list-groups | python3 -m json.tool
+
+      - name: Control checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --check main.js
+          node --check wa_preload.js
+          node --check settings_preload.js
+          node --check preview_preload.js
+          bash -n build/linux/deb-after-install.sh
+          bash -n build/linux/deb-after-remove.sh
+          if grep -RInE 'input\[type=file\]|filechooser|file-chooser|arm-next-file-chooser|get-next-file-chooser-state|webContents\.debugger|CDP|click\(\).*send|send-button|data-icon=.send|aria-label=.Send' \
+            main.js wa_preload.js settings_preload.js preview_preload.js; then
+            echo 'Forbidden attachment automation pattern found'
+            exit 1
+          fi
+
+      - name: Build Linux AppImage
+        run: npx electron-builder --linux AppImage --x64 --publish never
+
+      - name: Validate AppImage and embedded helper
+        shell: bash
+        run: |
+          set -euo pipefail
+          APPIMAGE="$(find dist -maxdepth 1 -type f -name '*.AppImage' -print -quit)"
+          test -n "$APPIMAGE"
+          test "$(stat -c '%s' "$APPIMAGE")" -gt 1000000
+          chmod +x "$APPIMAGE"
+          file "$APPIMAGE"
+          EXPECTED="SAM-WhatsApp-Web-$(node -p "require('./package.json').version")-x64.AppImage"
+          test "$(basename "$APPIMAGE")" = "$EXPECTED"
+
+          mkdir -p "$RUNNER_TEMP/appimage-check"
+          (
+            cd "$RUNNER_TEMP/appimage-check"
+            "$GITHUB_WORKSPACE/$APPIMAGE" --appimage-extract >/dev/null
+          )
+
+          HELPER="$(find "$RUNNER_TEMP/appimage-check/squashfs-root" -type f -path '*/resources/helpers/sam_encrypt/sam_encrypt_cli_bin' -print -quit)"
+          test -n "$HELPER"
+          file "$HELPER" | grep -q 'ELF 64-bit'
+          test -x "$HELPER"
+          echo "APPIMAGE_VALIDATION=PASS"
+          echo "LINUX_HELPER_VALIDATION=PASS"
+          sha256sum "$APPIMAGE"
+
+      - name: Upload AppImage artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: sam-whatsapp-web-linux-appimage
+          path: dist/*.AppImage
+          if-no-files-found: error
