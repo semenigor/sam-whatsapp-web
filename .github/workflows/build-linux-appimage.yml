@@ -85,7 +85,7 @@ jobs:
           test "$(stat -c '%s' "$APPIMAGE")" -gt 1000000
           chmod +x "$APPIMAGE"
           file "$APPIMAGE"
-          EXPECTED="SAM-WhatsApp-Web-$(node -p "require('./package.json').version")-x64.AppImage"
+          EXPECTED="SAM-WhatsApp-Web-$(node -p "require('./package.json').version")-x86_64.AppImage"
           test "$(basename "$APPIMAGE")" = "$EXPECTED"
 
           mkdir -p "$RUNNER_TEMP/appimage-check"
